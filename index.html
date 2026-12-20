@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dino 3D Online & Single</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- Three.js CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- PeerJS for Serverless P2P Online Multiplayer (Works directly on VS Code Live Server / GitHub Pages!) -->
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+</head>
+<body>
+  <!-- 3D Canvas Container -->
+  <div id="game-container"></div>
+
+  <!-- HUD (Scoreboard & Speed & Notifications) -->
+  <div id="hud" class="hidden">
+    <div class="hud-top">
+      <div id="players-scoreboard" class="scoreboard"></div>
+      <div class="hud-meta">
+        <span id="time-indicator">☀️ نهار</span>
+        <span id="speed-indicator">السرعة: 1.0x</span>
+        <button id="btn-quit-game" class="btn-small danger">خروج</button>
+      </div>
+    </div>
+    <div id="revive-banner" class="revive-banner hidden"></div>
+    <div id="countdown-overlay" class="countdown hidden">3</div>
+  </div>
+
+  <!-- Main Menu -->
+  <div id="screen-main" class="overlay-screen">
+    <div class="card">
+      <div class="badge">3D EDITION</div>
+      <h1>🦖 لعبة الديناصور 3D</h1>
+      <p class="subtitle">نفس تجربة ديناصور جوجل الكلاسيكية مع ليل ونهار، عقبات، وأونلاين جماعي!</p>
+
+      <div class="input-group">
+        <label for="player-name-input">اسمك في اللعبة:</label>
+        <input type="text" id="player-name-input" maxlength="14" placeholder="اكتب اسمك هنا..." value="لاعب 1" />
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-single" class="btn primary">🎮 Single Player (فردي)</button>
+        <button id="btn-online" class="btn accent">🌐 Online (أونلاين)</button>
+      </div>
+      <p class="controls-hint">التحكم: <b>Space / سهم فوق</b> للقفز | <b>سهم تحت</b> للانحناء</p>
+    </div>
+  </div>
+
+  <!-- Online Choice Screen -->
+  <div id="screen-online-choice" class="overlay-screen hidden">
+    <div class="card">
+      <h2>🌐 اللعب أونلاين</h2>
+      <p class="subtitle">الحد الأقصى للغرفة: 3 لاعبين</p>
+      <div class="btn-row">
+        <button id="btn-create-room" class="btn primary">➕ Create Room (إنشاء غرفة)</button>
+        <button id="btn-join-room-menu" class="btn accent">🔑 Join Room (دخول غرفة)</button>
+      </div>
+      <button id="btn-back-main" class="btn ghost">⬅ رجوع</button>
+    </div>
+  </div>
+
+  <!-- Join Room Screen (5 Digits Only) -->
+  <div id="screen-join" class="overlay-screen hidden">
+    <div class="card">
+      <h2>🔑 دخول غرفة</h2>
+      <p class="subtitle">أدخل كود الغرفة المكون من 5 أرقام فقط</p>
+      <div class="pin-container" dir="ltr">
+        <input type="text" inputmode="numeric" maxlength="1" class="pin-box" data-idx="0" />
+        <input type="text" inputmode="numeric" maxlength="1" class="pin-box" data-idx="1" />
+        <input type="text" inputmode="numeric" maxlength="1" class="pin-box" data-idx="2" />
+        <input type="text" inputmode="numeric" maxlength="1" class="pin-box" data-idx="3" />
+        <input type="text" inputmode="numeric" maxlength="1" class="pin-box" data-idx="4" />
+      </div>
+      <p id="join-error" class="error-text hidden"></p>
+      <div class="btn-row">
+        <button id="btn-submit-join" class="btn primary">دخول الروم</button>
+        <button id="btn-back-online" class="btn ghost">رجوع</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lobby / Room Screen -->
+  <div id="screen-lobby" class="overlay-screen hidden">
+    <div class="card lobby-card">
+      <div class="lobby-header">
+        <div>
+          <span class="label-muted">كود الغرفة (5 أرقام)</span>
+          <div id="room-code-display" class="room-code" dir="ltr">-----</div>
+        </div>
+        <button id="btn-copy-code" class="btn-small">نسخ الكود</button>
+      </div>
+
+      <p class="lobby-status" id="lobby-status-text">في انتظار اللاعبين... (بحد أقصى 3 لاعبين)</p>
+
+      <!-- Live 3D Preview happens behind the translucent card so you see dinos standing in line! -->
+      <div id="lobby-players-list" class="players-list"></div>
+
+      <div class="btn-row">
+        <button id="btn-ready" class="btn primary">✅ Ready (جاهز)</button>
+        <button id="btn-leave-lobby" class="btn danger">مغادرة الغرفة</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Game Over Screen -->
+  <div id="screen-gameover" class="overlay-screen hidden">
+    <div class="card">
+      <h2>💥 انتهت الجولة!</h2>
+      <div id="gameover-scores" class="gameover-scores"></div>
+
+      <div id="gameover-single-actions" class="btn-row hidden">
+        <button id="btn-restart-single" class="btn primary">🔄 العب مرة أخرى</button>
+        <button id="btn-home-single" class="btn ghost">🏠 القائمة الرئيسية</button>
+      </div>
+
+      <div id="gameover-online-actions" class="btn-row hidden">
+        <button id="btn-play-same-team" class="btn primary">🤝 Play with same team</button>
+        <button id="btn-leave-team" class="btn danger">🚪 Leave</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
