@@ -2,38 +2,53 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dino 3D Online & Single</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Dino 3D - Ultra Edition (PC & Mobile 120FPS)</title>
   <link rel="stylesheet" href="style.css" />
-  <!-- Three.js CDN -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-  <!-- PeerJS for Serverless P2P Online Multiplayer (Works directly on VS Code Live Server / GitHub Pages!) -->
   <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
 </head>
-<body>
+<body class="mode-pc">
+  <!-- Lightweight Parallax Sky & Desert Dunes Background -->
+  <div id="sky-bg" class="day"></div>
+
   <!-- 3D Canvas Container -->
   <div id="game-container"></div>
 
-  <!-- HUD (Scoreboard & Speed & Notifications) -->
+  <!-- HUD -->
   <div id="hud" class="hidden">
     <div class="hud-top">
       <div id="players-scoreboard" class="scoreboard"></div>
       <div class="hud-meta">
+        <span id="fps-indicator">FPS: 120</span>
         <span id="time-indicator">☀️ نهار</span>
         <span id="speed-indicator">السرعة: 1.0x</span>
         <button id="btn-quit-game" class="btn-small danger">خروج</button>
       </div>
     </div>
     <div id="revive-banner" class="revive-banner hidden"></div>
+    <div id="safezone-banner" class="safezone-banner hidden">🛡️ منطقة آمنة: 3.0 ثانية</div>
     <div id="countdown-overlay" class="countdown hidden">3</div>
+
+    <!-- Mobile Touch Controls (Shown in Mobile Mode) -->
+    <div id="mobile-controls" class="mobile-controls hidden">
+      <button id="btn-touch-duck" class="touch-btn duck-btn">⬇️ انحناء</button>
+      <button id="btn-touch-jump" class="touch-btn jump-btn">⬆️ قفز</button>
+    </div>
   </div>
 
   <!-- Main Menu -->
   <div id="screen-main" class="overlay-screen">
     <div class="card">
-      <div class="badge">3D EDITION</div>
+      <div class="badge">120 FPS • ULTRA 3D • PC & MOBILE</div>
       <h1>🦖 لعبة الديناصور 3D</h1>
-      <p class="subtitle">نفس تجربة ديناصور جوجل الكلاسيكية مع ليل ونهار، عقبات، وأونلاين جماعي!</p>
+      <p class="subtitle">سرعة متوازنة، جرافيك عالي الجودة، ولعب فردي أو أونلاين!</p>
+
+      <!-- Device Layout Switcher (PC vs Mobile) -->
+      <div class="device-switcher">
+        <button id="btn-device-pc" class="device-btn active">💻 شكل الكمبيوتر (PC)</button>
+        <button id="btn-device-mobile" class="device-btn">📱 شكل التلفون (Mobile)</button>
+      </div>
 
       <div class="input-group">
         <label for="player-name-input">اسمك في اللعبة:</label>
@@ -44,7 +59,7 @@
         <button id="btn-single" class="btn primary">🎮 Single Player (فردي)</button>
         <button id="btn-online" class="btn accent">🌐 Online (أونلاين)</button>
       </div>
-      <p class="controls-hint">التحكم: <b>Space / سهم فوق</b> للقفز | <b>سهم تحت</b> للانحناء</p>
+      <p id="controls-hint" class="controls-hint">التحكم (كمبيوتر): <b>Space / سهم فوق</b> للقفز | <b>سهم تحت</b> للانحناء</p>
     </div>
   </div>
 
@@ -52,7 +67,7 @@
   <div id="screen-online-choice" class="overlay-screen hidden">
     <div class="card">
       <h2>🌐 اللعب أونلاين</h2>
-      <p class="subtitle">الحد الأقصى للغرفة: 3 لاعبين</p>
+      <p class="subtitle">الحد الأقصى للغرفة: 3 لاعبين (بث خفيف 120FPS)</p>
       <div class="btn-row">
         <button id="btn-create-room" class="btn primary">➕ Create Room (إنشاء غرفة)</button>
         <button id="btn-join-room-menu" class="btn accent">🔑 Join Room (دخول غرفة)</button>
@@ -93,8 +108,6 @@
       </div>
 
       <p class="lobby-status" id="lobby-status-text">في انتظار اللاعبين... (بحد أقصى 3 لاعبين)</p>
-
-      <!-- Live 3D Preview happens behind the translucent card so you see dinos standing in line! -->
       <div id="lobby-players-list" class="players-list"></div>
 
       <div class="btn-row">
@@ -122,6 +135,8 @@
     </div>
   </div>
 
+  <!-- Modular High-Quality Game Architecture -->
+  <script src="models.js"></script>
   <script src="game.js"></script>
 </body>
 </html>

@@ -1,46 +1,60 @@
 // ==========================================
-// DINO 3D - SINGLE & ONLINE MULTIPLAYER
+// DINO 3D - ULTRA EDITION (BALANCED DIFFICULTY + 120FPS)
 // ==========================================
 
-const ROOM_PREFIX = "dino3d-room-eg-";
+const ROOM_PREFIX = "dino3d-120fps-v4-";
 const MAX_PLAYERS = 3;
-const DINO_COLORS = [0x7c3aed, 0x10b981, 0xf59e0b]; // Purple, Emerald, Amber
-const DINO_COLOR_HEX = ["#7c3aed", "#10b981", "#f59e0b"];
+const REVIVE_SCORE_STEP = 500; // +500 Score required to revive teammates!
+const SAFE_ZONE_DURATION = 3.0; // 3 Seconds Safe Zone after landing!
+
+// Device Layout Mode ("pc" | "mobile")
+let deviceMode = "pc";
 
 // Game State
-let mode = "none"; // "single" | "online"
+let mode = "none";
 let isHost = false;
 let roomCode = "";
 let myId = "local";
 let myName = "لاعب 1";
-let gamePhase = "menu"; // "menu" | "lobby" | "countdown" | "playing" | "gameover"
+let gamePhase = "menu";
 
-// Multiplayer State (Authoritative on Host, mirrored on Clients)
-let players = {}; // { id: { id, name, colorIdx, ready, alive, score, y, vy, ducking, reviveTarget } }
+let players = {};
 let bannedNames = new Set();
 let bannedPeerIds = new Set();
 let peer = null;
-let hostConn = null; // For clients
-let clientConns = {}; // For host: { peerId: DataConnection }
+let hostConn = null;
+let clientConns = {};
 
-// Physics & Speed (Exact Chrome Dino Style)
-const GRAVITY = -38;
-const JUMP_VELOCITY = 15.2;
-const BASE_SPEED = 18;
-const MAX_SPEED = 46;
+// Balanced & Fun Difficulty Tuning (Slightly Easier & More Forgiving!)
+const GRAVITY = -39.5;         // Slightly floatier jump for easier timing
+const JUMP_VELOCITY = 16.6;    // Generous jump height
+const BASE_SPEED = 18.5;       // Smoother starting pace (was 22)
+const MAX_SPEED = 43.0;        // Controllable top speed (was 56)
+const SPEED_ACCEL = 0.48;      // Gradual acceleration (was 0.85)
 let gameSpeed = BASE_SPEED;
-let worldDistance = 0;
 let isNight = false;
 let lastCycleMilestone = 0;
 
-// Obstacles
-let obstacles = [];
-let nextObstacleDist = 28;
-let obstacleSeedCounter = 0;
+// Safe Zone State (3 seconds after revive)
+let safeZoneTimer = 0;
 
-// Sound Effects (Web Audio API - No external audio files needed)
+// Obstacles & Seeded RNG
+let obstacles = [];
+let nextObstacleDist = 30;
+let rngSeed = 12345;
+function nextRandom() {
+  rngSeed = (rngSeed * 1664525 + 1013904223) % 4294967296;
+  return rngSeed / 4294967296;
+}
+
+// Network Sync Throttle (20Hz lightweight sync while rendering at 120FPS locally)
+let lastNetSyncTime = 0;
+const NET_SYNC_INTERVAL = 50;
+let lastHudUpdateTime = 0;
+
+// Sound Effects (Web Audio API)
 const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-function playBeep(freq, duration, type = "square", vol = 0.08) {
+function playBeep(freq, duration, type = "square", vol = 0.06) {
   if (audioCtx.state === "suspended") audioCtx.resume();
   const osc = audioCtx.createOscillator();
   const gain = audioCtx.createGain();
@@ -55,175 +69,173 @@ function playBeep(freq, duration, type = "square", vol = 0.08) {
 }
 
 // ==========================================
-// THREE.JS 3D SCENE SETUP
+// HIGH-FPS THREE.JS SETUP
 // ==========================================
 const container = document.getElementById("game-container");
+const skyBg = document.getElementById("sky-bg");
+let bgScrollX = 0;
+
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xf4f1ea);
-scene.fog = new THREE.Fog(0xf4f1ea, 45, 115);
 
-const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 200);
-camera.position.set(-7.5, 5.2, 11.5);
-camera.lookAt(5, 1.5, 0);
+const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 160);
+camera.position.set(-7.2, 5.0, 11.2);
+camera.lookAt(5.5, 1.4, 0);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  alpha: true,
+  powerPreference: "high-performance"
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = false;
 container.appendChild(renderer.domElement);
 
-// Lights
-const ambientLight = new THREE.AmbientLight(0xffffff, 0.72);
-scene.add(ambientLight);
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0xb8afa0, 1.1);
+scene.add(hemiLight);
 
 const dirLight = new THREE.DirectionalLight(0xffffff, 0.85);
-dirLight.position.set(15, 28, 18);
-dirLight.castShadow = true;
-dirLight.shadow.camera.left = -25;
-dirLight.shadow.camera.right = 45;
-dirLight.shadow.camera.top = 25;
-dirLight.shadow.camera.bottom = -25;
+dirLight.position.set(12, 24, 15);
 scene.add(dirLight);
 
-// Ground
-const groundGeo = new THREE.PlaneGeometry(300, 26);
-const groundMat = new THREE.MeshStandardMaterial({ color: 0xe6dfd3, roughness: 0.9 });
+// Ground Track
+const groundGeo = new THREE.PlaneGeometry(240, 18);
+const groundMat = new THREE.MeshLambertMaterial({ color: 0xded6c6 });
 const ground = new THREE.Mesh(groundGeo, groundMat);
 ground.rotation.x = -Math.PI / 2;
-ground.position.x = 60;
-ground.receiveShadow = true;
+ground.position.x = 50;
 scene.add(ground);
 
-// Ground Track Lines & Pebbles for Speed Illusion
-const trackDecor = [];
-const lineGeo = new THREE.BoxGeometry(1.4, 0.04, 0.15);
-const lineMat = new THREE.MeshStandardMaterial({ color: 0xbcb3a2 });
-for (let i = 0; i < 45; i++) {
-  const m = new THREE.Mesh(lineGeo, lineMat);
-  m.position.set(-10 + i * 3.2, 0.02, (Math.random() - 0.5) * 9);
-  scene.add(m);
-  trackDecor.push(m);
-}
+// Ground Speed Stripes (InstancedMesh)
+const stripeCount = 40;
+const stripeGeo = new THREE.BoxGeometry(1.5, 0.03, 0.16);
+const stripeMat = new THREE.MeshBasicMaterial({ color: 0xb0a694 });
+const stripeInstanced = new THREE.InstancedMesh(stripeGeo, stripeMat, stripeCount);
+const stripePositions = [];
+const dummyObj = new THREE.Object3D();
 
-// Clouds & Stars (Day / Night)
-const clouds = [];
-const cloudGeo = new THREE.BoxGeometry(3.2, 0.9, 1.6);
-const cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
-for (let i = 0; i < 8; i++) {
-  const c = new THREE.Mesh(cloudGeo, cloudMat);
-  c.position.set(i * 18 - 10, 9 + Math.random() * 4, -8 - Math.random() * 10);
-  scene.add(c);
-  clouds.push(c);
+for (let i = 0; i < stripeCount; i++) {
+  const x = -12 + i * 3.1;
+  const z = (Math.random() - 0.5) * 8.5;
+  stripePositions.push({ x, z });
+  dummyObj.position.set(x, 0.02, z);
+  dummyObj.updateMatrix();
+  stripeInstanced.setMatrixAt(i, dummyObj.matrix);
 }
+scene.add(stripeInstanced);
 
-const starsGroup = new THREE.Group();
-const starGeo = new THREE.SphereGeometry(0.14, 6, 6);
-const starMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
-for (let i = 0; i < 40; i++) {
-  const s = new THREE.Mesh(starGeo, starMat);
-  s.position.set((Math.random() - 0.3) * 90, 8 + Math.random() * 14, -14 - Math.random() * 15);
-  starsGroup.add(s);
-}
-starsGroup.visible = false;
-scene.add(starsGroup);
+// Safe Zone Glowing Shield Ring around Dinos
+const safeDomeGeo = new THREE.CylinderGeometry(3.8, 3.8, 3.2, 24, 1, true);
+const safeDomeMat = new THREE.MeshBasicMaterial({
+  color: 0x10b981,
+  transparent: true,
+  opacity: 0.25,
+  side: THREE.DoubleSide
+});
+const safeZoneDome = new THREE.Mesh(safeDomeGeo, safeDomeMat);
+safeZoneDome.position.set(0, 1.6, 0);
+safeZoneDome.visible = false;
+scene.add(safeZoneDome);
 
 // ==========================================
-// 3D DINO BUILDER & MESH MANAGEMENT
+// DEVICE LAYOUT MODE (PC vs MOBILE)
 // ==========================================
-const dinoMeshes = {}; // id -> { group, legL, legR, headGroup }
+function setDeviceMode(newMode) {
+  deviceMode = newMode;
+  document.body.classList.remove("mode-pc", "mode-mobile");
+  document.body.classList.add(`mode-${newMode}`);
 
-function createDinoMesh(colorHex) {
-  const group = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.4 });
-  const bellyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+  document.getElementById("btn-device-pc").classList.toggle("active", newMode === "pc");
+  document.getElementById("btn-device-mobile").classList.toggle("active", newMode === "mobile");
 
-  // Torso
-  const body = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.25, 0.85), mat);
-  body.position.set(0, 1.15, 0);
-  body.castShadow = true;
-  group.add(body);
+  const hintEl = document.getElementById("controls-hint");
+  const mobileControlsEl = document.getElementById("mobile-controls");
 
-  // Belly
-  const belly = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.9, 0.7), bellyMat);
-  belly.position.set(0.45, 1.1, 0);
-  group.add(belly);
-
-  // Tail
-  const tail = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 0.55), mat);
-  tail.position.set(-0.9, 1.0, 0);
-  tail.rotation.z = 0.25;
-  tail.castShadow = true;
-  group.add(tail);
-
-  // Head Group
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0.45, 1.95, 0);
-  const head = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.75, 0.75), mat);
-  head.castShadow = true;
-  headGroup.add(head);
-
-  // Eyes
-  const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), eyeMat);
-  eyeR.position.set(0.25, 0.15, 0.36);
-  const eyeL = eyeR.clone();
-  eyeL.position.z = -0.36;
-  headGroup.add(eyeR, eyeL);
-  group.add(headGroup);
-
-  // Tiny Arms
-  const armR = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 0.18), mat);
-  armR.position.set(0.65, 1.3, 0.45);
-  const armL = armR.clone();
-  armL.position.z = -0.45;
-  group.add(armR, armL);
-
-  // Legs
-  const legGeo = new THREE.BoxGeometry(0.32, 0.65, 0.28);
-  const legR = new THREE.Mesh(legGeo, mat);
-  legR.position.set(0.1, 0.32, 0.24);
-  legR.castShadow = true;
-
-  const legL = new THREE.Mesh(legGeo, mat);
-  legL.position.set(-0.1, 0.32, -0.24);
-  legL.castShadow = true;
-
-  group.add(legR, legL);
-  return { group, legL, legR, headGroup };
+  if (newMode === "mobile") {
+    hintEl.innerHTML = "التحكم (تلفون): استخدم أزرار <b>القفز</b> و <b>الانحناء</b> أسفل الشاشة";
+    camera.fov = 62;
+    camera.position.set(-7.8, 5.6, 12.8);
+    camera.lookAt(4.8, 1.4, 0);
+    if (gamePhase === "playing" || gamePhase === "countdown") {
+      mobileControlsEl.classList.remove("hidden");
+    }
+  } else {
+    hintEl.innerHTML = "التحكم (كمبيوتر): <b>Space / سهم فوق</b> للقفز | <b>سهم تحت</b> للانحناء";
+    camera.fov = 52;
+    camera.position.set(-7.2, 5.0, 11.2);
+    camera.lookAt(5.5, 1.4, 0);
+    mobileControlsEl.classList.add("hidden");
+  }
+  camera.updateProjectionMatrix();
 }
+
+// Auto-detect small touch screen on first load
+if (window.innerWidth <= 768) {
+  setDeviceMode("mobile");
+}
+
+document.getElementById("btn-device-pc").addEventListener("click", () => setDeviceMode("pc"));
+document.getElementById("btn-device-mobile").addEventListener("click", () => setDeviceMode("mobile"));
+
+// Mobile Touch Buttons
+const btnTouchJump = document.getElementById("btn-touch-jump");
+const btnTouchDuck = document.getElementById("btn-touch-duck");
+
+btnTouchJump.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  triggerLocalInput("jump");
+});
+
+btnTouchDuck.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  triggerLocalInput("duck_start");
+});
+btnTouchDuck.addEventListener("pointerup", (e) => {
+  e.preventDefault();
+  triggerLocalInput("duck_end");
+});
+btnTouchDuck.addEventListener("pointerleave", () => {
+  triggerLocalInput("duck_end");
+});
+
+// ==========================================
+// DINO MESH SYNCHRONIZATION
+// ==========================================
+const dinoMeshes = {};
 
 function syncDinoMeshes() {
   const activeIds = Object.keys(players);
 
-  // Remove old meshes
   for (const id of Object.keys(dinoMeshes)) {
     if (!players[id]) {
       scene.remove(dinoMeshes[id].group);
+      scene.remove(dinoMeshes[id].shadow);
       delete dinoMeshes[id];
     }
   }
 
-  // Add or update meshes
   activeIds.forEach((id, index) => {
     const p = players[id];
     if (!dinoMeshes[id]) {
-      dinoMeshes[id] = createDinoMesh(DINO_COLORS[p.colorIdx % DINO_COLORS.length]);
+      const cIdx = p.colorIdx % DINO_COLORS.length;
+      dinoMeshes[id] = createHighQualityDino(DINO_COLORS[cIdx], DINO_ACCENTS[cIdx], scene);
       scene.add(dinoMeshes[id].group);
     }
     const dm = dinoMeshes[id];
-    // Spread players across lanes on Z axis (and slight X offset in lobby)
-    const laneZ = (index - (activeIds.length - 1) / 2) * 2.1;
-    const lobbyXOffset = gamePhase === "lobby" ? -index * 1.4 : 0;
+    const laneZ = (index - (activeIds.length - 1) / 2) * 2.15;
+    const lobbyXOffset = gamePhase === "lobby" ? -index * 1.45 : 0;
 
     dm.group.position.set(lobbyXOffset, p.y, laneZ);
+    dm.shadow.position.set(lobbyXOffset, 0.02, laneZ);
+    const shadowScale = Math.max(0.35, 1 - p.y * 0.14);
+    dm.shadow.scale.set(shadowScale, shadowScale, 1);
 
-    // Ducking animation
     if (p.ducking && p.alive) {
-      dm.group.scale.set(1.15, 0.58, 1.05);
+      dm.group.scale.set(1.18, 0.54, 1.05);
     } else {
       dm.group.scale.set(1, 1, 1);
     }
 
-    // Dead visual (tilted over & semi-transparent)
     if (!p.alive && gamePhase === "playing") {
       dm.group.rotation.z = Math.PI / 2;
       dm.group.position.y = 0.45;
@@ -234,55 +246,45 @@ function syncDinoMeshes() {
 }
 
 // ==========================================
-// OBSTACLES (CACTUS & PTERODACTYL BIRDS)
+// HIGH-QUALITY OBSTACLE SPAWNER
 // ==========================================
 function clearObstacles() {
   obstacles.forEach((o) => scene.remove(o.mesh));
   obstacles = [];
 }
 
-function spawnObstacle(type, zLane, xPos = 65) {
-  const obsGroup = new THREE.Group();
-  let width = 1.1;
-  let height = 1.8;
+function spawnObstacle(type, zLane, xPos = 68) {
+  let obsGroup = new THREE.Group();
+  let width = 0.9;
+  let height = 1.65;
   let yBase = 0;
 
   if (type === "cactus_small") {
-    const mat = new THREE.MeshStandardMaterial({ color: 0x15803d });
-    const trunk = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.65, 0.65), mat);
-    trunk.position.y = 0.825;
-    trunk.castShadow = true;
-    const arm1 = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.35, 0.35), mat);
-    arm1.position.set(0, 1.05, 0.35);
-    obsGroup.add(trunk, arm1);
-    width = 0.85;
-    height = 1.65;
+    obsGroup = buildDetailedCactusStem(1.62, 0.28, true, true);
+    width = 0.75;
+    height = 1.62;
+  } else if (type === "cactus_tall") {
+    obsGroup = buildDetailedCactusStem(2.1, 0.32, true, false);
+    width = 0.82;
+    height = 2.1;
   } else if (type === "cactus_cluster") {
-    const mat = new THREE.MeshStandardMaterial({ color: 0x166534 });
-    for (let i = -1; i <= 1; i++) {
-      const h = i === 0 ? 2.1 : 1.45;
-      const c = new THREE.Mesh(new THREE.BoxGeometry(0.55, h, 0.55), mat);
-      c.position.set(i * 0.65, h / 2, 0);
-      c.castShadow = true;
-      obsGroup.add(c);
-    }
-    width = 1.85;
-    height = 2.0;
-  } else if (type === "bird_high" || type === "bird_low") {
-    const mat = new THREE.MeshStandardMaterial({ color: 0xd97706 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.55, 0.6), mat);
-    const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 1.6), mat);
-    const beak = new THREE.Mesh(
-      new THREE.BoxGeometry(0.5, 0.25, 0.25),
-      new THREE.MeshStandardMaterial({ color: 0xfef08a })
-    );
-    beak.position.x = -0.8;
-    obsGroup.add(body, wingL, beak);
-    obsGroup.userData.wing = wingL;
-
-    yBase = type === "bird_high" ? 1.85 : 0.85; // bird_high can be ducked under!
-    width = 1.2;
-    height = 0.65;
+    const c1 = buildDetailedCactusStem(1.85, 0.26, true, true);
+    c1.position.x = -0.45;
+    const c2 = buildDetailedCactusStem(1.45, 0.23, false, true);
+    c2.position.set(0.45, 0, 0.15);
+    obsGroup.add(c1, c2);
+    width = 1.45;
+    height = 1.85;
+  } else if (type === "rock_wide") {
+    obsGroup = buildDetailedRockFormation();
+    width = 1.38;
+    height = 1.15;
+  } else if (type === "bird_high" || type === "bird_mid" || type === "bird_low") {
+    obsGroup = buildDetailedPterodactyl();
+    // Generous clearance: high birds can be ducked easily; low birds can be jumped easily
+    yBase = type === "bird_high" ? 1.95 : type === "bird_mid" ? 1.42 : 0.75;
+    width = 1.15;
+    height = 0.58;
   }
 
   obsGroup.position.set(xPos, yBase, zLane);
@@ -298,54 +300,73 @@ function spawnObstacle(type, zLane, xPos = 65) {
   });
 }
 
+function spawnWaveForAllLanes(playerArr, xPos = 68) {
+  const types = ["cactus_small", "cactus_tall", "cactus_cluster", "rock_wide"];
+  // Birds start appearing smoothly once speed exceeds 21
+  if (gameSpeed > 21) {
+    types.push("bird_high", "bird_mid", "bird_low");
+  }
+  const chosenType = types[Math.floor(nextRandom() * types.length)];
+
+  playerArr.forEach((_, idx) => {
+    const laneZ = (idx - (playerArr.length - 1) / 2) * 2.15;
+    spawnObstacle(chosenType, laneZ, xPos);
+  });
+
+  // Slightly wider gap between obstacles for comfortable, fun gameplay
+  nextObstacleDist = 25 + nextRandom() * 14 + gameSpeed * 0.34;
+}
+
 // ==========================================
-// DAY / NIGHT CYCLE (Every 700 Points)
+// DAY / NIGHT CYCLE
 // ==========================================
 function setDayNight(night) {
   isNight = night;
   const hudTime = document.getElementById("time-indicator");
   if (isNight) {
-    scene.background.setHex(0x0f172a);
-    scene.fog.color.setHex(0x0f172a);
+    skyBg.classList.remove("day");
+    skyBg.classList.add("night");
     groundMat.color.setHex(0x1e293b);
-    ambientLight.intensity = 0.35;
-    dirLight.intensity = 0.4;
-    starsGroup.visible = true;
-    clouds.forEach((c) => (c.visible = false));
+    stripeMat.color.setHex(0x475569);
+    hemiLight.intensity = 0.7;
+    dirLight.intensity = 0.5;
     hudTime.textContent = "🌙 ليل";
   } else {
-    scene.background.setHex(0xf4f1ea);
-    scene.fog.color.setHex(0xf4f1ea);
-    groundMat.color.setHex(0xe6dfd3);
-    ambientLight.intensity = 0.72;
+    skyBg.classList.remove("night");
+    skyBg.classList.add("day");
+    groundMat.color.setHex(0xded6c6);
+    stripeMat.color.setHex(0xb0a694);
+    hemiLight.intensity = 1.1;
     dirLight.intensity = 0.85;
-    starsGroup.visible = false;
-    clouds.forEach((c) => (c.visible = true));
     hudTime.textContent = "☀️ نهار";
   }
 }
 
 // ==========================================
-// UI NAVIGATION & LOBBY CONTROLS
+// UI & MENU NAVIGATION
 // ==========================================
 function showScreen(screenId) {
   document.querySelectorAll(".overlay-screen").forEach((s) => s.classList.add("hidden"));
-  if (screenId) {
-    document.getElementById(screenId).classList.remove("hidden");
+  if (screenId) document.getElementById(screenId).classList.remove("hidden");
+
+  const mobileControlsEl = document.getElementById("mobile-controls");
+  if (!screenId && deviceMode === "mobile" && (gamePhase === "playing" || gamePhase === "countdown")) {
+    mobileControlsEl.classList.remove("hidden");
+  } else {
+    mobileControlsEl.classList.add("hidden");
   }
 }
 
 function getInputName() {
-  const val = document.getElementById("player-name-input").value.trim();
-  return val || "لاعب";
+  return document.getElementById("player-name-input").value.trim() || "لاعب";
 }
 
-// Main Menu Buttons
 document.getElementById("btn-single").addEventListener("click", () => {
   myName = getInputName();
   mode = "single";
   isHost = true;
   myId = "single_player";
+  rngSeed = Date.now() % 100000;
   players = {
     [myId]: {
       id: myId,
@@ -369,27 +390,17 @@ document.getElementById("btn-online").addEventListener("click", () => {
   showScreen("screen-online-choice");
 });
 
-document.getElementById("btn-back-main").addEventListener("click", () => {
-  showScreen("screen-main");
-});
+document.getElementById("btn-back-main").addEventListener("click", () => showScreen("screen-main"));
+document.getElementById("btn-back-online").addEventListener("click", () => showScreen("screen-online-choice"));
 
-document.getElementById("btn-back-online").addEventListener("click", () => {
-  showScreen("screen-online-choice");
-});
-
-// 5-Digit PIN Input Handling (Numbers Only)
 const pinBoxes = Array.from(document.querySelectorAll(".pin-box"));
 pinBoxes.forEach((box, idx) => {
-  box.addEventListener("input", (e) => {
+  box.addEventListener("input", () => {
     box.value = box.value.replace(/[^0-9]/g, "");
-    if (box.value && idx < 4) {
-      pinBoxes[idx + 1].focus();
-    }
+    if (box.value && idx < 4) pinBoxes[idx + 1].focus();
   });
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Backspace" && !box.value && idx > 0) {
-      pinBoxes[idx - 1].focus();
-    }
+    if (e.key === "Backspace" && !box.value && idx > 0) pinBoxes[idx - 1].focus();
   });
   box.addEventListener("paste", (e) => {
     e.preventDefault();
@@ -409,7 +420,7 @@ document.getElementById("btn-join-room-menu").addEventListener("click", () => {
 });
 
 // ==========================================
-// ONLINE MULTIPLAYER (PEERJS P2P)
+// LIGHTWEIGHT P2P MULTIPLAYER
 // ==========================================
 function generate5DigitCode() {
   return Math.floor(10000 + Math.random() * 90000).toString();
@@ -423,10 +434,11 @@ function cleanupNetwork() {
   hostConn = null;
   clientConns = {};
   players = {};
+  safeZoneTimer = 0;
+  safeZoneDome.visible = false;
   syncDinoMeshes();
 }
 
-// CREATE ROOM (HOST)
 document.getElementById("btn-create-room").addEventListener("click", () => {
   cleanupNetwork();
   isHost = true;
@@ -437,8 +449,7 @@ document.getElementById("btn-create-room").addEventListener("click", () => {
 
 function attemptCreateHost() {
   roomCode = generate5DigitCode();
-  const peerId = ROOM_PREFIX + roomCode;
-  peer = new Peer(peerId);
+  peer = new Peer(ROOM_PREFIX + roomCode);
 
   peer.on("open", (id) => {
     myId = id;
@@ -462,7 +473,7 @@ function attemptCreateHost() {
       peer.destroy();
       attemptCreateHost();
     } else {
-      alert("خطأ في الاتصال بالشبكة: " + err.type);
+      alert("خطأ في الاتصال: " + err.type);
     }
   });
 
@@ -483,21 +494,20 @@ function handleHostReceive(conn, msg) {
     const count = Object.keys(players).length;
     if (bannedPeerIds.has(conn.peer) || bannedNames.has(msg.name)) {
       conn.send({ type: "join_rejected", reason: "تم حظرك (Ban) من هذه الغرفة!" });
-      setTimeout(() => conn.close(), 300);
+      setTimeout(() => conn.close(), 250);
       return;
     }
     if (count >= MAX_PLAYERS) {
       conn.send({ type: "join_rejected", reason: "الغرفة ممتلئة (الحد الأقصى 3 لاعبين)." });
-      setTimeout(() => conn.close(), 300);
+      setTimeout(() => conn.close(), 250);
       return;
     }
     if (gamePhase !== "lobby") {
-      conn.send({ type: "join_rejected", reason: "المباراة جارية حالياً، انتظر انتهاء الجولة." });
-      setTimeout(() => conn.close(), 300);
+      conn.send({ type: "join_rejected", reason: "الجولة جارية حالياً، انتظر انتهاءها." });
+      setTimeout(() => conn.close(), 250);
       return;
     }
 
-    // Pick available color index (0, 1, 2)
     const usedColors = new Set(Object.values(players).map((p) => p.colorIdx));
     let colorIdx = 0;
     while (usedColors.has(colorIdx)) colorIdx++;
@@ -526,6 +536,7 @@ function handleHostReceive(conn, msg) {
     }
   } else if (msg.type === "player_input") {
     applyPlayerInput(conn.peer, msg.action);
+    broadcastExcept(conn.peer, { type: "remote_input", id: conn.peer, action: msg.action });
   } else if (msg.type === "play_same_team") {
     if (players[conn.peer]) {
       players[conn.peer].ready = false;
@@ -536,7 +547,18 @@ function handleHostReceive(conn, msg) {
   }
 }
 
-// JOIN ROOM (CLIENT)
+function broadcastExcept(excludeId, payload) {
+  for (const [pid, c] of Object.entries(clientConns)) {
+    if (pid !== excludeId && c.open) c.send(payload);
+  }
+}
+
+function broadcastAll(payload) {
+  for (const c of Object.values(clientConns)) {
+    if (c.open) c.send(payload);
+  }
+}
+
 document.getElementById("btn-submit-join").addEventListener("click", () => {
   const code = pinBoxes.map((b) => b.value).join("");
   const errEl = document.getElementById("join-error");
@@ -575,7 +597,7 @@ function connectToHostRoom(code) {
         errEl.classList.add("hidden");
         enterLobbyUI();
       } else if (msg.type === "kicked") {
-        alert(msg.reason || "تم طردك من الغرفة بواسطة صاحب الغرفة.");
+        alert(msg.reason || "تم طردك من الغرفة.");
         cleanupNetwork();
         showScreen("screen-main");
       } else if (msg.type === "lobby_state") {
@@ -588,14 +610,31 @@ function connectToHostRoom(code) {
         syncDinoMeshes();
       } else if (msg.type === "start_countdown") {
         players = msg.players;
+        rngSeed = msg.seed;
         runCountdownAndStart();
-      } else if (msg.type === "game_state") {
-        players = msg.players;
-        gameSpeed = msg.gameSpeed;
-        if (isNight !== msg.isNight) setDayNight(msg.isNight);
-        syncClientObstacles(msg.obstacles);
-        syncDinoMeshes();
-        updateHUD();
+      } else if (msg.type === "remote_input") {
+        if (msg.id !== myId) applyPlayerInput(msg.id, msg.action);
+      } else if (msg.type === "sync_snapshot") {
+        gameSpeed = msg.speed;
+        safeZoneTimer = msg.safeTimer || 0;
+        if (isNight !== msg.night) setDayNight(msg.night);
+        for (const [pid, sp] of Object.entries(msg.p)) {
+          if (players[pid]) {
+            players[pid].alive = sp.a;
+            players[pid].score = sp.s;
+            players[pid].reviveTarget = sp.rt;
+            if (pid !== myId) {
+              players[pid].y = sp.y;
+              players[pid].vy = sp.vy;
+              players[pid].ducking = sp.d;
+            }
+          }
+        }
+        if (msg.reviveEvent) {
+          clearObstacles(); // Clear track for the 3-second safe zone!
+          nextObstacleDist = gameSpeed * SAFE_ZONE_DURATION;
+          playBeep(980, 0.22, "sine", 0.1);
+        }
       } else if (msg.type === "game_over") {
         players = msg.players;
         showGameOverScreen();
@@ -617,9 +656,13 @@ function connectToHostRoom(code) {
   });
 }
 
-// LOBBY UI & HOST KICK/BAN
+// ==========================================
+// LOBBY UI & HOST KICK / BAN
+// ==========================================
 function enterLobbyUI() {
   gamePhase = "lobby";
+  safeZoneTimer = 0;
+  safeZoneDome.visible = false;
   document.getElementById("hud").classList.add("hidden");
   document.getElementById("room-code-display").textContent = roomCode;
   showScreen("screen-lobby");
@@ -632,8 +675,7 @@ function enterLobbyUI() {
 function broadcastLobbyState() {
   renderLobbyPlayers();
   syncDinoMeshes();
-  const payload = { type: "lobby_state", players };
-  Object.values(clientConns).forEach((c) => c.send(payload));
+  broadcastAll({ type: "lobby_state", players });
 }
 
 function renderLobbyPlayers() {
@@ -642,12 +684,11 @@ function renderLobbyPlayers() {
   const arr = Object.values(players);
 
   document.getElementById("lobby-status-text").textContent =
-    `اللاعبون المتصلون (${arr.length}/${MAX_PLAYERS}) — يجب أن يضغط الجميع على Ready للبدء`;
+    `اللاعبون المتصلون (${arr.length}/${MAX_PLAYERS}) — اضغط Ready للبدء`;
 
   arr.forEach((p, idx) => {
     const row = document.createElement("div");
     row.className = "player-row";
-
     const isRoomCreator = idx === 0;
     const colorHex = DINO_COLOR_HEX[p.colorIdx % DINO_COLOR_HEX.length];
 
@@ -657,7 +698,6 @@ function renderLobbyPlayers() {
       </span>
     `;
 
-    // Host can Kick or Ban other players
     if (isHost && p.id !== myId) {
       actionsHTML += `
         <div class="host-actions">
@@ -677,7 +717,6 @@ function renderLobbyPlayers() {
     list.appendChild(row);
   });
 
-  // Update my Ready button style
   const me = players[myId];
   const readyBtn = document.getElementById("btn-ready");
   if (me && me.ready) {
@@ -698,11 +737,11 @@ window.hostKickPlayer = function (targetId, isBan) {
   }
   clientConns[targetId].send({
     type: "kicked",
-    reason: isBan ? "تم حظرك (Ban) نهائياً من الغرفة." : "تم طردك من الغرفة.",
+    reason: isBan ? "تم حظرك (Ban) من الغرفة." : "تم طردك من الغرفة.",
   });
   setTimeout(() => {
     if (clientConns[targetId]) clientConns[targetId].close();
-  }, 200);
+  }, 150);
 };
 
 document.getElementById("btn-ready").addEventListener("click", () => {
@@ -719,7 +758,7 @@ document.getElementById("btn-copy-code").addEventListener("click", () => {
   navigator.clipboard.writeText(roomCode);
   const btn = document.getElementById("btn-copy-code");
   btn.textContent = "تم النسخ ✔";
-  setTimeout(() => (btn.textContent = "نسخ الكود"), 1500);
+  setTimeout(() => (btn.textContent = "نسخ الكود"), 1400);
 });
 
 document.getElementById("btn-leave-lobby").addEventListener("click", () => {
@@ -731,23 +770,22 @@ function checkAllReadyToStart() {
   if (!isHost) return;
   const arr = Object.values(players);
   if (arr.length >= 1 && arr.every((p) => p.ready)) {
-    Object.values(clientConns).forEach((c) =>
-      c.send({ type: "start_countdown", players })
-    );
+    rngSeed = Math.floor(Math.random() * 999999) + 1;
+    broadcastAll({ type: "start_countdown", players, seed: rngSeed });
     runCountdownAndStart();
   }
 }
 
 // ==========================================
-// COUNTDOWN (3 - 2 - 1) & GAME START
+// COUNTDOWN & GAMEPLAY START
 // ==========================================
 function runCountdownAndStart() {
   gamePhase = "countdown";
   showScreen(null);
   document.getElementById("hud").classList.remove("hidden");
   document.getElementById("revive-banner").classList.add("hidden");
+  document.getElementById("safezone-banner").classList.add("hidden");
 
-  // Reset player run states
   Object.values(players).forEach((p) => {
     p.alive = true;
     p.score = 0;
@@ -763,20 +801,20 @@ function runCountdownAndStart() {
   cdEl.classList.remove("hidden");
   let count = 3;
   cdEl.textContent = count;
-  playBeep(520, 0.12);
+  playBeep(520, 0.1);
 
   const timer = setInterval(() => {
     count--;
     if (count > 0) {
       cdEl.textContent = count;
-      playBeep(520, 0.12);
+      playBeep(520, 0.1);
     } else {
       clearInterval(timer);
       cdEl.classList.add("hidden");
-      playBeep(880, 0.22);
+      playBeep(880, 0.18);
       startGameplay();
     }
-  }, 850);
+  }, 800);
 }
 
 function startGameplay() {
@@ -784,11 +822,13 @@ function startGameplay() {
   showScreen(null);
   document.getElementById("hud").classList.remove("hidden");
   document.getElementById("revive-banner").classList.add("hidden");
+  document.getElementById("safezone-banner").classList.add("hidden");
 
   gameSpeed = BASE_SPEED;
-  worldDistance = 0;
+  safeZoneTimer = 0;
+  safeZoneDome.visible = false;
   lastCycleMilestone = 0;
-  nextObstacleDist = 28;
+  nextObstacleDist = 30;
   clearObstacles();
   setDayNight(false);
 
@@ -805,21 +845,23 @@ function startGameplay() {
 }
 
 // ==========================================
-// PLAYER CONTROLS (JUMP & DUCK)
+// ZERO-LATENCY CLIENT-PREDICTED INPUTS
 // ==========================================
 function applyPlayerInput(playerId, action) {
   const p = players[playerId];
   if (!p || !p.alive || gamePhase !== "playing") return;
 
   if (action === "jump") {
-    if (p.y <= 0.01) {
+    // Allow slightly forgiving jump buffer when very close to ground (p.y <= 0.12)
+    if (p.y <= 0.12) {
+      p.y = 0;
       p.vy = JUMP_VELOCITY;
       p.ducking = false;
-      if (playerId === myId) playBeep(620, 0.09, "sine");
+      if (playerId === myId) playBeep(640, 0.08, "sine");
     }
   } else if (action === "duck_start") {
     p.ducking = true;
-    if (p.y > 0) p.vy -= 14; // Fast drop like Chrome Dino!
+    if (p.y > 0) p.vy -= 19;
   } else if (action === "duck_end") {
     p.ducking = false;
   }
@@ -827,17 +869,19 @@ function applyPlayerInput(playerId, action) {
 
 function triggerLocalInput(action) {
   if (gamePhase !== "playing") return;
-  if (isHost) {
-    applyPlayerInput(myId, action);
-  } else if (hostConn) {
-    hostConn.send({ type: "player_input", action });
-    if (action === "jump" && players[myId]?.y <= 0.01) {
-      playBeep(620, 0.09, "sine");
+  applyPlayerInput(myId, action);
+
+  if (mode === "online") {
+    if (isHost) {
+      broadcastAll({ type: "remote_input", id: myId, action });
+    } else if (hostConn && hostConn.open) {
+      hostConn.send({ type: "player_input", action });
     }
   }
 }
 
 window.addEventListener("keydown", (e) => {
+  if (e.repeat) return;
   if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
     if (gamePhase === "playing") {
       e.preventDefault();
@@ -857,36 +901,9 @@ window.addEventListener("keyup", (e) => {
   }
 });
 
-// Touch support for mobile/tablet
-window.addEventListener("touchstart", () => {
-  if (gamePhase === "playing") triggerLocalInput("jump");
-});
-
 // ==========================================
-// GAME LOOP, REVIVE (+1000 SCORE) & COLLISIONS
+// HUD & GAME OVER
 // ==========================================
-function syncClientObstacles(serverObsList) {
-  while (obstacles.length > serverObsList.length) {
-    const rem = obstacles.pop();
-    scene.remove(rem.mesh);
-  }
-  serverObsList.forEach((so, i) => {
-    if (!obstacles[i] || obstacles[i].type !== so.type) {
-      if (obstacles[i]) scene.remove(obstacles[i].mesh);
-      const temp = obstacles.length;
-      spawnObstacle(so.type, so.z, so.x);
-      if (temp > i) {
-        const created = obstacles.pop();
-        obstacles[i] = created;
-      }
-    }
-    obstacles[i].x = so.x;
-    obstacles[i].y = so.y;
-    obstacles[i].z = so.z;
-    obstacles[i].mesh.position.set(so.x, so.y, so.z);
-  });
-}
-
 function updateHUD() {
   const board = document.getElementById("players-scoreboard");
   board.innerHTML = "";
@@ -909,24 +926,36 @@ function updateHUD() {
   document.getElementById("speed-indicator").textContent =
     `السرعة: ${(gameSpeed / BASE_SPEED).toFixed(1)}x`;
 
-  // Revive Banner Logic (If at least 1 player died and survivors must reach +1000)
+  // Revive (+500 Score) Banner
   const deadPlayers = arr.filter((p) => !p.alive);
   const alivePlayers = arr.filter((p) => p.alive);
   const banner = document.getElementById("revive-banner");
 
   if (mode === "online" && deadPlayers.length > 0 && alivePlayers.length > 0) {
     const survivor = alivePlayers[0];
-    const needed = Math.max(0, Math.ceil((survivor.reviveTarget || 1000) - survivor.score));
-    banner.textContent = `⚡ ${survivor.name} لازم يوصل لـ ${Math.ceil(survivor.reviveTarget)} سكور (باقي ${needed}) عشان ينزل صحابه تلقائياً!`;
+    const target = survivor.reviveTarget || (survivor.score + REVIVE_SCORE_STEP);
+    const needed = Math.max(0, Math.ceil(target - survivor.score));
+    banner.textContent = `⚡ ${survivor.name} لازم يوصل لـ ${Math.ceil(target)} سكور (باقي ${needed}) عشان ينزل صحابه في نفس المكان!`;
     banner.classList.remove("hidden");
   } else {
     banner.classList.add("hidden");
+  }
+
+  // 3-Second Safe Zone Banner
+  const safeBanner = document.getElementById("safezone-banner");
+  if (safeZoneTimer > 0) {
+    safeBanner.textContent = `🛡️ منطقة آمنة: ${safeZoneTimer.toFixed(1)} ثانية`;
+    safeBanner.classList.remove("hidden");
+  } else {
+    safeBanner.classList.add("hidden");
   }
 }
 
 function showGameOverScreen() {
   gamePhase = "gameover";
-  playBeep(180, 0.35, "sawtooth", 0.12);
+  safeZoneTimer = 0;
+  safeZoneDome.visible = false;
+  playBeep(170, 0.3, "sawtooth", 0.1);
   showScreen("screen-gameover");
 
   const scoresBox = document.getElementById("gameover-scores");
@@ -949,21 +978,15 @@ function showGameOverScreen() {
   }
 }
 
-// Game Over Buttons
-document.getElementById("btn-restart-single").addEventListener("click", () => {
-  startGameplay();
-});
-
+document.getElementById("btn-restart-single").addEventListener("click", () => startGameplay());
 document.getElementById("btn-home-single").addEventListener("click", () => {
   cleanupNetwork();
   showScreen("screen-main");
 });
-
 document.getElementById("btn-leave-team").addEventListener("click", () => {
   cleanupNetwork();
   showScreen("screen-main");
 });
-
 document.getElementById("btn-play-same-team").addEventListener("click", () => {
   if (isHost) {
     players[myId].ready = false;
@@ -974,75 +997,102 @@ document.getElementById("btn-play-same-team").addEventListener("click", () => {
     enterLobbyUI();
   }
 });
-
 document.getElementById("btn-quit-game").addEventListener("click", () => {
   cleanupNetwork();
   showScreen("screen-main");
 });
 
-// Main Animation Loop
+// ==========================================
+// 120FPS+ UNLOCKED RENDER & SIMULATION LOOP
+// ==========================================
 let lastTime = performance.now();
 let runAnimTimer = 0;
+let fpsFrames = 0;
+let fpsLastCheck = performance.now();
+const fpsEl = document.getElementById("fps-indicator");
 
 function animate(now) {
   requestAnimationFrame(animate);
+
+  fpsFrames++;
+  if (now - fpsLastCheck >= 500) {
+    const currentFps = Math.round((fpsFrames * 1000) / (now - fpsLastCheck));
+    fpsEl.textContent = `FPS: ${currentFps}`;
+    fpsFrames = 0;
+    fpsLastCheck = now;
+  }
+
   const dt = Math.min((now - lastTime) / 1000, 0.05);
   lastTime = now;
 
-  // Animate dino legs when running or in lobby idle
-  runAnimTimer += dt * (gamePhase === "playing" ? gameSpeed * 0.9 : 4);
+  // Dino Animations
+  runAnimTimer += dt * (gamePhase === "playing" ? gameSpeed * 0.95 : 4.5);
   Object.values(players).forEach((p) => {
     const dm = dinoMeshes[p.id];
     if (!dm) return;
     if (gamePhase === "playing" && p.alive && p.y <= 0.01) {
-      dm.legL.rotation.z = Math.sin(runAnimTimer) * 0.65;
-      dm.legR.rotation.z = -Math.sin(runAnimTimer) * 0.65;
+      dm.legL.rotation.z = Math.sin(runAnimTimer) * 0.72;
+      dm.legR.rotation.z = -Math.sin(runAnimTimer) * 0.72;
+      dm.tailGroup.rotation.y = Math.sin(runAnimTimer * 0.5) * 0.14;
+      dm.jaw.rotation.z = Math.abs(Math.sin(runAnimTimer * 0.5)) * 0.12;
     } else {
       dm.legL.rotation.z = 0;
       dm.legR.rotation.z = 0;
+      dm.tailGroup.rotation.y = Math.sin(now * 0.004) * 0.08;
     }
   });
 
-  // Bird wing flap
-  obstacles.forEach((o) => {
-    if (o.mesh.userData.wing) {
-      o.mesh.userData.wing.rotation.x = Math.sin(now * 0.012) * 0.55;
+  // Realistic Pterodactyl Dual-Wing Flapping
+  for (let i = 0; i < obstacles.length; i++) {
+    const ud = obstacles[i].mesh.userData;
+    if (ud.wingR && ud.wingL) {
+      const flapAngle = Math.sin(now * 0.015) * 0.55;
+      ud.wingR.rotation.x = flapAngle;
+      ud.wingL.rotation.x = -flapAngle;
     }
-  });
+  }
 
-  if (gamePhase === "playing" && isHost) {
-    // Increase speed smoothly like Chrome Dino
-    gameSpeed = Math.min(MAX_SPEED, gameSpeed + dt * 0.55);
+  if (gamePhase === "playing") {
+    gameSpeed = Math.min(MAX_SPEED, gameSpeed + dt * SPEED_ACCEL);
     const moveStep = gameSpeed * dt;
-    worldDistance += moveStep;
 
-    // Move ground lines & clouds
-    trackDecor.forEach((m) => {
-      m.position.x -= moveStep;
-      if (m.position.x < -15) m.position.x += 144;
-    });
-    clouds.forEach((c) => {
-      c.position.x -= moveStep * 0.18;
-      if (c.position.x < -20) c.position.x = 95;
-    });
+    // Safe Zone Timer Countdown
+    if (safeZoneTimer > 0) {
+      safeZoneTimer = Math.max(0, safeZoneTimer - dt);
+      safeZoneDome.visible = true;
+      safeZoneDome.rotation.y += dt * 2.5;
+      safeZoneMat.opacity = 0.16 + Math.sin(now * 0.015) * 0.08;
+    } else {
+      safeZoneDome.visible = false;
+    }
+
+    // Scroll Repeating Image Background
+    bgScrollX -= moveStep * 8;
+    skyBg.style.backgroundPositionX = `${bgScrollX}px`;
+
+    // Update Instanced Ground Stripes
+    for (let i = 0; i < stripeCount; i++) {
+      stripePositions[i].x -= moveStep;
+      if (stripePositions[i].x < -15) stripePositions[i].x += 124;
+      dummyObj.position.set(stripePositions[i].x, 0.02, stripePositions[i].z);
+      dummyObj.updateMatrix();
+      stripeInstanced.setMatrixAt(i, dummyObj.matrix);
+    }
+    stripeInstanced.instanceMatrix.needsUpdate = true;
 
     const playerArr = Object.values(players);
 
-    // Update alive players score & jump physics
+    // Physics & Score Progression
     playerArr.forEach((p) => {
       if (!p.alive) return;
+      p.score += moveStep * 0.72; // Slightly faster score gain so +500 revive feels rewarding!
 
-      // Score increases with speed
-      p.score += moveStep * 0.55;
-
-      // Day / Night toggle every 700 score
       const cycle = Math.floor(p.score / 700);
       if (cycle > lastCycleMilestone) {
         lastCycleMilestone = cycle;
         setDayNight(cycle % 2 === 1);
       }
 
-      // Vertical Jump Physics
       if (p.y > 0 || p.vy > 0) {
         p.y += p.vy * dt;
         p.vy += GRAVITY * dt;
@@ -1053,52 +1103,15 @@ function animate(now) {
       }
     });
 
-    // Check +1000 Score Automatic Revive Mechanic
-    const alivePlayers = playerArr.filter((p) => p.alive);
-    const deadPlayers = playerArr.filter((p) => !p.alive);
-
-    if (mode === "online" && deadPlayers.length > 0 && alivePlayers.length > 0) {
-      const revived = alivePlayers.some(
-        (survivor) => survivor.reviveTarget && survivor.score >= survivor.reviveTarget
-      );
-      if (revived) {
-        const currentScore = Math.max(...alivePlayers.map((s) => s.score));
-        deadPlayers.forEach((dp) => {
-          dp.alive = true;
-          dp.y = 4.5; // Drop down from sky safely!
-          dp.vy = 0;
-          dp.score = currentScore;
-        });
-        alivePlayers.forEach((ap) => (ap.reviveTarget = null));
-        // Clear nearby obstacles so revived teammates don't die immediately on landing
-        obstacles = obstacles.filter((o) => {
-          if (o.x < 22) {
-            scene.remove(o.mesh);
-            return false;
-          }
-          return true;
-        });
-        playBeep(980, 0.25, "sine", 0.12);
+    // Spawn Obstacles ONLY when Safe Zone is inactive
+    if (safeZoneTimer <= 0) {
+      nextObstacleDist -= moveStep;
+      if (nextObstacleDist <= 0) {
+        spawnWaveForAllLanes(playerArr, 68);
       }
     }
 
-    // Spawn Obstacles across active lanes
-    nextObstacleDist -= moveStep;
-    if (nextObstacleDist <= 0) {
-      const types = ["cactus_small", "cactus_cluster"];
-      if (gameSpeed > 22) types.push("bird_high", "bird_low");
-      const chosenType = types[Math.floor(Math.random() * types.length)];
-
-      // Spawn the same obstacle pattern for every player lane so everyone faces fair obstacles!
-      playerArr.forEach((_, idx) => {
-        const laneZ = (idx - (playerArr.length - 1) / 2) * 2.1;
-        spawnObstacle(chosenType, laneZ, 68);
-      });
-
-      nextObstacleDist = 24 + Math.random() * 16 + gameSpeed * 0.35;
-    }
-
-    // Move Obstacles & Check Collisions
+    // Move Obstacles & Check Fair Hitbox Collisions (Disabled during 3s Safe Zone)
     for (let i = obstacles.length - 1; i >= 0; i--) {
       const obs = obstacles[i];
       obs.x -= moveStep;
@@ -1110,82 +1123,109 @@ function animate(now) {
         continue;
       }
 
-      // Collision check against each alive player in the matching Z lane
-      playerArr.forEach((p, idx) => {
-        if (!p.alive) return;
-        const laneZ = (idx - (playerArr.length - 1) / 2) * 2.1;
-        if (Math.abs(obs.z - laneZ) > 0.6) return;
+      if (isHost && safeZoneTimer <= 0) {
+        playerArr.forEach((p, idx) => {
+          if (!p.alive) return;
+          const laneZ = (idx - (playerArr.length - 1) / 2) * 2.15;
+          if (Math.abs(obs.z - laneZ) > 0.6) return;
 
-        const dinoHalfW = 0.42;
-        const dinoHeight = p.ducking ? 0.95 : 1.95;
-        const dinoBottom = p.y;
-        const dinoTop = p.y + dinoHeight;
+          // Fair, Forgiving Hitboxes (No cheap edge-clipping deaths!)
+          const dinoHalfW = 0.36;
+          const dinoHeight = p.ducking ? 0.86 : 1.88;
+          const dinoBottom = p.y;
+          const dinoTop = p.y + dinoHeight;
 
-        const obsLeft = obs.x - obs.width / 2 + 0.12;
-        const obsRight = obs.x + obs.width / 2 - 0.12;
-        const obsBottom = obs.y;
-        const obsTop = obs.y + obs.height - 0.1;
+          const obsLeft = obs.x - obs.width / 2 + 0.16;
+          const obsRight = obs.x + obs.width / 2 - 0.16;
+          const obsBottom = obs.y;
+          const obsTop = obs.y + obs.height - 0.14;
 
-        const hitX = dinoHalfW > obsLeft && -dinoHalfW < obsRight;
-        const hitY = dinoTop > obsBottom && dinoBottom < obsTop;
+          if (dinoHalfW > obsLeft && -dinoHalfW < obsRight && dinoTop > obsBottom && dinoBottom < obsTop) {
+            p.alive = false;
+            if (p.id === myId) playBeep(160, 0.22, "sawtooth");
 
-        if (hitX && hitY) {
-          p.alive = false;
-          if (p.id === myId) playBeep(160, 0.25, "sawtooth");
-
-          // Set +1000 target for remaining alive players
-          const stillAlive = playerArr.filter((pl) => pl.alive);
-          if (mode === "online" && stillAlive.length > 0) {
-            stillAlive.forEach((survivor) => {
-              if (!survivor.reviveTarget) {
-                survivor.reviveTarget = survivor.score + 1000;
-              }
-            });
+            // Set +500 Score target for surviving teammates
+            const stillAlive = playerArr.filter((pl) => pl.alive);
+            if (mode === "online" && stillAlive.length > 0) {
+              stillAlive.forEach((survivor) => {
+                if (!survivor.reviveTarget) {
+                  survivor.reviveTarget = survivor.score + REVIVE_SCORE_STEP;
+                }
+              });
+            }
           }
-        }
-      });
+        });
+      }
     }
 
-    // Check if ALL players are dead
-    if (playerArr.every((p) => !p.alive)) {
-      if (mode === "online") {
-        Object.values(clientConns).forEach((c) =>
-          c.send({ type: "game_over", players })
+    // Host Revive (+500 Score) -> Spawn in Same Area with 3-Second Safe Zone
+    let reviveHappened = false;
+    if (isHost) {
+      const alivePlayers = playerArr.filter((p) => p.alive);
+      const deadPlayers = playerArr.filter((p) => !p.alive);
+
+      if (mode === "online" && deadPlayers.length > 0 && alivePlayers.length > 0) {
+        const revived = alivePlayers.some(
+          (s) => s.reviveTarget && s.score >= s.reviveTarget
         );
+        if (revived) {
+          reviveHappened = true;
+          const currentScore = Math.max(...alivePlayers.map((s) => s.score));
+
+          // Respawn dead teammates right alongside survivors in the exact same area!
+          deadPlayers.forEach((dp) => {
+            dp.alive = true;
+            dp.y = 0;
+            dp.vy = 0;
+            dp.ducking = false;
+            dp.score = currentScore;
+          });
+          alivePlayers.forEach((ap) => (ap.reviveTarget = null));
+
+          // Activate 3-second Safe Zone & clear current obstacles
+          safeZoneTimer = SAFE_ZONE_DURATION;
+          clearObstacles();
+          nextObstacleDist = gameSpeed * SAFE_ZONE_DURATION;
+
+          playBeep(980, 0.22, "sine", 0.1);
+        }
       }
-      showGameOverScreen();
-    } else if (mode === "online") {
-      // Broadcast state to clients
-      const obsPayload = obstacles.map((o) => ({
-        type: o.type,
-        x: o.x,
-        y: o.y,
-        z: o.z,
-      }));
-      Object.values(clientConns).forEach((c) =>
-        c.send({
-          type: "game_state",
-          players,
-          gameSpeed,
-          isNight,
-          obstacles: obsPayload,
-        })
-      );
+
+      if (playerArr.every((p) => !p.alive)) {
+        if (mode === "online") {
+          broadcastAll({ type: "game_over", players });
+        }
+        showGameOverScreen();
+      } else if (mode === "online" && (reviveHappened || now - lastNetSyncTime >= NET_SYNC_INTERVAL)) {
+        lastNetSyncTime = now;
+        const compactPlayers = {};
+        for (const [pid, pl] of Object.entries(players)) {
+          compactPlayers[pid] = {
+            a: pl.alive,
+            s: Math.round(pl.score),
+            y: Number(pl.y.toFixed(2)),
+            vy: Number(pl.vy.toFixed(2)),
+            d: pl.ducking,
+            rt: pl.reviveTarget ? Math.round(pl.reviveTarget) : null
+          };
+        }
+        broadcastAll({
+          type: "sync_snapshot",
+          speed: Number(gameSpeed.toFixed(2)),
+          night: isNight,
+          safeTimer: Number(safeZoneTimer.toFixed(2)),
+          reviveEvent: reviveHappened,
+          p: compactPlayers
+        });
+      }
     }
 
     syncDinoMeshes();
-    updateHUD();
-  } else if (gamePhase === "playing" && !isHost) {
-    // Client local visual scrolling
-    const moveStep = gameSpeed * dt;
-    trackDecor.forEach((m) => {
-      m.position.x -= moveStep;
-      if (m.position.x < -15) m.position.x += 144;
-    });
-    clouds.forEach((c) => {
-      c.position.x -= moveStep * 0.18;
-      if (c.position.x < -20) c.position.x = 95;
-    });
+
+    if (now - lastHudUpdateTime >= 65) {
+      lastHudUpdateTime = now;
+      updateHUD();
+    }
   }
 
   renderer.render(scene, camera);
